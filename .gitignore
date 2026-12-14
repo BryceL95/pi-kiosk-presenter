@@ -4,3 +4,10 @@ __pycache__/
 venv/
 .env
 /deviceID.txt
+/token
+/token.tmp
+/settings_cache.json
+/settings_cache.json.tmp
+/pairing.html
+/pairing.html.tmp
+/logs/

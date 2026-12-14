@@ -28,10 +28,23 @@ Clone the repository. Make sure to clone the stable branch and not the main one.
 git clone -b stable https://github.com/BryceL95/pi-kiosk-presenter.git
 ```
 
-Run the following command to install all necessary packages, enable i2C, configure real-time clock, create the virtual environment, and configure auto boot service. When running the install, you will be asked for your customerID which was created when you setup your account.
+Run the following command to install all necessary packages, enable i2C, configure real-time clock, create the virtual environment, and configure auto boot service. The install asks for a legacy Customer ID: press Enter to skip it. It is only needed while the server still accepts the old, pre-pairing URLs.
 ```
 bash pi-kiosk-presenter/install.sh
 ```
+
+## Pairing the device to your account
+After the reboot, a device that is not yet paired shows an 8-character pairing code (for example `7K4Q-9MXT`) full screen on every connected display, with a countdown.
+
+1. Log in at [rrdev.brycelongacre.com](https://rrdev.brycelongacre.com/), open **Kiosk** and click **Add device**.
+2. Type the code, check that the device ID, type and firmware match, and click **Pair**.
+3. Within a few seconds the screen shows "Paired to" and your account name, then loads the presentation.
+
+A new code is shown automatically when the old one expires (10 minutes). The code is also printed to the service log: `journalctl -u kiosk -f`.
+
+The device stores its access token in `/etc/rrkiosk/token` (readable by the kiosk user only). If that folder can't be created, it uses `token` in the project folder. To move a device to another account, click **Disconnect** in the dashboard: at its next heartbeat the device goes back to showing a pairing code.
+
+Devices that were set up with a Customer ID keep presenting on the old URLs until they are paired. Meanwhile they show the pairing code as a small banner in the bottom-right corner of the presentation.
 
 ## How to configure kiosk settings
 Navigate to [rrdev.brycelongacre.com](https://rrdev.brycelongacre.com/) and log in. Once logged in, select Kiosk form the list of tools. Here you will see a list of all Kiosk devices that have connected to your account. Selecting Settings will open a window where you can change settings for the device. Below is a list of settings and what they do.
@@ -48,4 +61,17 @@ Navigate to [rrdev.brycelongacre.com](https://rrdev.brycelongacre.com/) and log 
 
 ![Kiosk Settings](/assets/images/KioskSettings.png)
 
-Note: new settings are refreshed on the Pi every 5 seconds.
+Note: the Pi checks for new settings every 60 seconds, so a change takes up to a minute to appear. It keeps a local copy of its settings (`settings_cache.json`) and runs on that copy when the server can't be reached.
+
+## Logs
+The presenter writes log records to `logs/INFO.txt` and `logs/WARN.txt`, and sends them to the server once it is paired. Records that couldn't be sent wait in `logs/queue.txt`, which keeps up to 50,000 lines.
+
+| Record                  | When                                                      |
+|-------------------------|-----------------------------------------------------------|
+| `INFO;BOOT`             | At start-up, with firmware, hardware and IP                |
+| `INFO;URL_LOADED`       | A presenter URL loaded on a screen                         |
+| `WARN;URL_FAILED`       | A presenter URL failed to load                             |
+| `WARN;DISPLAY_MISSING`  | Extend mode with fewer than two screens, or xrandr failed  |
+| `INFO;SETTINGS_CHANGED` | New settings arrived                                       |
+| `INFO;PAIRED`           | The device was paired to an account                        |
+| `WARN;TOKEN_REVOKED`    | The token was rejected (disconnected in the dashboard)     |

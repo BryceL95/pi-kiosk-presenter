@@ -3,6 +3,7 @@ import subprocess
 import time
 import sys
 import shutil
+import getpass
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -89,6 +90,30 @@ def ensure_chromium_installed():
 
     print("Chromium installation complete")
 
+TOKEN_DIR = "/etc/rrkiosk"
+
+
+def ensure_token_dir():
+    """
+    Create /etc/rrkiosk (mode 700, owned by this user) for the API token.
+    Devices updated with git pull never re-run install.sh, so do it here.
+    If it fails, presenter.py falls back to a token file in the project folder.
+    """
+    if os.path.isdir(TOKEN_DIR) and os.access(TOKEN_DIR, os.W_OK):
+        return
+
+    user = getpass.getuser()
+    result = subprocess.run(
+        ["sudo", "-n", "install", "-d", "-m", "700", "-o", user, TOKEN_DIR],
+        capture_output=True,
+        text=True
+    )
+    if result.returncode == 0:
+        print(f"Created {TOKEN_DIR}")
+    else:
+        print(f"Could not create {TOKEN_DIR}; using project folder for token")
+
+
 def main():
     before = get_version()
 
@@ -102,6 +127,8 @@ def main():
     install_requirements()
 
     ensure_chromium_installed()
+
+    ensure_token_dir()
 
     time.sleep(1)
 

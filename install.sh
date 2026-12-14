@@ -16,18 +16,30 @@ echo "Home directory: $TARGET_HOME"
 echo "Project dir:    $PROJECT_DIR"
 
 echo "=============================="
-echo "Customer ID Setup"
+echo "Device pairing"
 echo "=============================="
+echo "New devices are linked to your account with a pairing code shown"
+echo "on screen after reboot: enter it at rrdev.brycelongacre.com/kiosk"
+echo "under Add device."
+echo ""
+echo "Only if this device must also work on the old (pre-pairing) server"
+echo "URLs, enter your legacy Customer ID. Otherwise press Enter to skip."
 
-read -rp "Enter Customer ID: " CUSTOMER_ID
+read -rp "Legacy Customer ID (optional): " CUSTOMER_ID
 
-if [ -z "$CUSTOMER_ID" ]; then
-    echo "Customer ID cannot be empty."
-    exit 1
+if [ -n "$CUSTOMER_ID" ]; then
+    echo "$CUSTOMER_ID" > "$PROJECT_DIR/customerID.txt"
+    echo "Customer ID saved to $PROJECT_DIR/customerID.txt"
+else
+    echo "Skipped. The device will show a pairing code after reboot."
 fi
 
-echo "$CUSTOMER_ID" > "$PROJECT_DIR/customerID.txt"
-echo "Customer ID saved to $PROJECT_DIR/customerID.txt"
+echo "=============================="
+echo "Creating token folder..."
+echo "=============================="
+
+sudo install -d -m 700 -o "$TARGET_USER" /etc/rrkiosk
+echo "Token folder: /etc/rrkiosk"
 
 echo "=============================="
 echo "Updating packages..."
