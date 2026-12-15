@@ -33,7 +33,69 @@ DEFAULT_URL = "https://rrdev.brycelongacre.com/kiosk/"
 LEGACY_STATUS_URL = "https://rrdev.brycelongacre.com/kioskstatus/"
 HEARTBEAT_INTERVAL = 60      # seconds, token mode
 LEGACY_INTERVAL = 10         # seconds, old /kioskstatus/ polling
+STATUS_CHECK_INTERVAL = 10   # seconds between display/status checks
 PAIRED_SCREEN_SECONDS = 5
+
+PRIMARY_DISPLAY = "HDMI-1"
+SECONDARY_DISPLAY = "HDMI-2"
+SCREEN2_OFF = "Not Connected"     # Resolution2 value that disables screen 2
+SCREEN2_OFF_VALUES = ("not connected", "none", "off", "disabled")
+
+
+# ---------------------------------------------------------------------------
+# Device status (logged on change only)
+# ---------------------------------------------------------------------------
+
+class DeviceStatus:
+    """
+    The device's current problems, logged only when they change.
+
+    Checks can run as often as they like: set() and clear() only record the
+    state. report() writes a log record (which is then sent to the server)
+    only for a change: a new problem, a problem whose details changed, a
+    problem that cleared, or the device going back to no problems at all
+    (INFO;STATUS_OK). A problem that persists is never logged twice.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.current = {}       # key -> (log_code, details)
+        self.reported = None    # what the last report() logged; None = never
+
+    def set(self, key, log_code, details=""):
+        with self.lock:
+            self.current[key] = (log_code, details)
+
+    def clear(self, key):
+        with self.lock:
+            self.current.pop(key, None)
+
+    def report(self):
+        with self.lock:
+            current = dict(self.current)
+        if current == self.reported:
+            return
+        reported = self.reported or {}
+
+        for key, (code, details) in current.items():
+            if reported.get(key) != (code, details):
+                log_event("WARN", code, details)
+
+        cleared = [code for key, (code, _) in reported.items()
+                   if key not in current]
+        if current:
+            for code in cleared:
+                log_event("INFO", "STATUS_CLEARED", code)
+        else:
+            details = "operational, no errors"
+            if cleared:
+                details += f" (cleared: {','.join(cleared)})"
+            log_event("INFO", "STATUS_OK", details)
+
+        self.reported = current
+
+
+status = DeviceStatus()
 
 
 
@@ -116,63 +178,84 @@ def CheckSettings(setting, default):
     return value
 
 
-def configure_displays():
+def screen2_enabled():
+    """False when Resolution2 is "Not Connected" (the default)."""
+    value = CheckSettings("Resolution2", SCREEN2_OFF)
+    return str(value).strip().lower() not in SCREEN2_OFF_VALUES
+
+
+def wanted_screen_count(connected):
+    """Browser windows to run: 2 only if screen 2 is enabled and plugged in."""
+    if screen2_enabled() and len(connected) >= 2:
+        return 2
+    return 1
+
+
+def configure_displays(connected):
     """
     Reads display settings and applies resolution, rotation, and display
     mode for both screens in a single xrandr command.
+
+    Screen 2 is switched off when Resolution2 is "Not Connected" or when
+    nothing is plugged into it, so screen 1 is still configured.
 
     Keeps track of the last DisplayMode it applied. Returns True when the
     mode loaded from settings differs from the last one applied (e.g.
     Duplicate -> Extend), otherwise False.
     """
     resolution1 = CheckSettings("Resolution", "1920x1080")
-    resolution2 = CheckSettings("Resolution2", "1920x1080")
     rotation1 = CheckSettings("ScreenRotation", "normal")
     rotation2 = CheckSettings("ScreenRotation2", "normal")
     display_mode = CheckSettings("DisplayMode", "Extend")
 
-    primary_display = "HDMI-1"
-    secondary_display = "HDMI-2"
+    if display_mode not in ("Extend", "Duplicate"):
+        print(f"Invalid DisplayMode '{display_mode}'. Use 'Extend' or 'Duplicate'.")
+        status.set("DISPLAY_CONFIG", "DISPLAY_CONFIG_FAILED",
+                   f"invalid DisplayMode={display_mode}")
+        return False
 
     # Screen 1 arguments
     command = [
         "xrandr",
-        "--output", primary_display,
+        "--output", PRIMARY_DISPLAY,
         "--mode", resolution1,
         "--rotate", rotation1,
     ]
 
     # Screen 2 arguments depend on the display mode
-    if display_mode == "Duplicate":
+    if not screen2_enabled() or SECONDARY_DISPLAY not in connected:
+        command += ["--output", SECONDARY_DISPLAY, "--off"]
+        screen2 = "off"
+    elif display_mode == "Duplicate":
         # Mirror screen 1. Use screen 1's resolution and rotation so the
         # clone matches exactly -- mismatched modes cause scaling/panning.
         command += [
-            "--output", secondary_display,
+            "--output", SECONDARY_DISPLAY,
             "--mode", resolution1,
             "--rotate", rotation1,
-            "--same-as", primary_display,
+            "--same-as", PRIMARY_DISPLAY,
         ]
-    elif display_mode == "Extend":
+        screen2 = f"{resolution1}/{rotation1}"
+    else:   # Extend
+        resolution2 = CheckSettings("Resolution2", SCREEN2_OFF)
         command += [
-            "--output", secondary_display,
+            "--output", SECONDARY_DISPLAY,
             "--mode", resolution2,
             "--rotate", rotation2,
-            "--right-of", primary_display,
+            "--right-of", PRIMARY_DISPLAY,
         ]
-    else:
-        print(f"Invalid DisplayMode '{display_mode}'. Use 'Extend' or 'Duplicate'.")
-        return False
+        screen2 = f"{resolution2}/{rotation2}"
 
     try:
         subprocess.run(command, check=True)
         print(f"Displays configured: {display_mode} mode, "
-              f"{primary_display} {resolution1}/{rotation1}, "
-              f"{secondary_display} "
-              f"{resolution1 if display_mode == 'Duplicate' else resolution2}/"
-              f"{rotation1 if display_mode == 'Duplicate' else rotation2}")
-    except subprocess.CalledProcessError as e:
+              f"{PRIMARY_DISPLAY} {resolution1}/{rotation1}, "
+              f"{SECONDARY_DISPLAY} {screen2}")
+        status.clear("DISPLAY_CONFIG")
+    except (subprocess.CalledProcessError, OSError) as e:
         print(f"Failed to configure displays: {e}")
-        log_event("WARN", "DISPLAY_MISSING", f"xrandr failed: {e}")
+        status.set("DISPLAY_CONFIG", "DISPLAY_CONFIG_FAILED",
+                   f"xrandr failed: {e}")
         return False
 
     # Compare against the last mode this function applied
@@ -188,7 +271,12 @@ configure_displays.last_mode = None
 
 
 def get_connected_outputs():
-    result = subprocess.check_output("xrandr", shell=True).decode()
+    """Connected output names, or None if xrandr could not be queried."""
+    try:
+        result = subprocess.check_output(["xrandr"]).decode()
+    except (subprocess.CalledProcessError, OSError) as e:
+        print(f"Could not query displays: {e}")
+        return None
 
     connected = []
     for line in result.splitlines():
@@ -197,6 +285,16 @@ def get_connected_outputs():
             connected.append(name)
 
     return connected
+
+
+def check_displays(connected):
+    """Record whether every screen the settings expect is plugged in."""
+    needed = 2 if screen2_enabled() else 1
+    if len(connected) < needed:
+        status.set("DISPLAY_MISSING", "DISPLAY_MISSING",
+                   f"expected={needed} connected={','.join(connected) or 'none'}")
+    else:
+        status.clear("DISPLAY_MISSING")
 
 
 def set_settings(new_settings, source):
@@ -340,10 +438,12 @@ def load_url(driver, url, screen):
         driver.get(url)
         hide_cursor(driver)
         log_event("INFO", "URL_LOADED", f"screen={screen} url={url}")
+        status.clear(f"URL:{screen}")
         return True
     except WebDriverException as e:
-        log_event("WARN", "URL_FAILED",
-                  f"screen={screen} url={url} error={type(e).__name__}")
+        print(f"Screen {screen}: could not load {url}: {type(e).__name__}")
+        status.set(f"URL:{screen}", "URL_FAILED",
+                   f"screen={screen} url={url} error={type(e).__name__}")
         return False
 
 
@@ -364,10 +464,44 @@ class Screens:
         self.page_version = None
         self.overlay_version = None
 
+    def set_screen_count(self, count):
+        """Open or close browser windows so there is one per active screen."""
+        changed = False
+        while len(self.drivers) < count:
+            screen = len(self.drivers) + 1
+            print(f"Open browser for screen {screen}")
+            try:
+                driver = webdriver.Chrome(
+                    options=make_options(1920 * (screen - 1)))
+            except WebDriverException as e:
+                print(f"Could not open browser for screen {screen}: "
+                      f"{type(e).__name__}")
+                status.set(f"BROWSER:{screen}", "BROWSER_FAILED",
+                           f"screen={screen} error={type(e).__name__}")
+                break
+            status.clear(f"BROWSER:{screen}")
+            self.drivers.append(driver)
+            self.urls.append(None)
+            changed = True
+        while len(self.drivers) > max(count, 1):
+            screen = len(self.drivers)
+            print(f"Close browser for screen {screen}")
+            driver = self.drivers.pop()
+            self.urls.pop()
+            status.clear(f"URL:{screen}")
+            try:
+                driver.quit()
+            except WebDriverException:
+                pass
+            changed = True
+        if changed:
+            self.page_version = None    # redraw pairing/message pages on all
+            self.focus()
+
     def desired_urls(self):
         url1 = CheckSettings("PresenterUrl", DEFAULT_URL)
         url2 = CheckSettings("PresenterUrl2", DEFAULT_URL)
-        if CheckSettings("DisplayMode", "Duplicate") == "Duplicate":
+        if CheckSettings("DisplayMode", "Extend") == "Duplicate":
             url2 = url1
         return [url1, url2]
 
@@ -524,25 +658,22 @@ def refresh_settings():
 
 
 def main():
-    screens = get_connected_outputs()
-    print("Connected screens:", screens)
+    connected = get_connected_outputs() or []
+    print("Connected screens:", connected)
 
-    configure_displays()
-    if CheckSettings("DisplayMode", "Extend") == "Extend" and len(screens) < 2:
-        log_event("WARN", "DISPLAY_MISSING", f"connected={','.join(screens)}")
+    configure_displays(connected)
     time.sleep(0.5)
 
     print("Open browser...")
     drivers = [webdriver.Chrome(options=make_options(0))]
-    if len(screens) >= 2:
-        print("Dual screens")
-        drivers.append(webdriver.Chrome(options=make_options(1920)))
     view = Screens(drivers)
+    view.set_screen_count(wanted_screen_count(connected))
 
     if not api.has_token():
         pairing.ensure_running()
 
     next_refresh = 0.0
+    next_status_check = 0.0
     paired_until = 0.0
     was_paired = api.has_token()
 
@@ -561,8 +692,23 @@ def main():
 
         if now >= next_refresh:
             next_refresh = now + refresh_settings()
-            if configure_displays():
+            if configure_displays(connected):
                 view.focus()
+            view.set_screen_count(wanted_screen_count(connected))
+
+        # Frequent status check; the log is only written when it changes.
+        if now >= next_status_check:
+            next_status_check = now + STATUS_CHECK_INTERVAL
+            latest = get_connected_outputs()
+            if latest is not None:
+                if latest != connected:
+                    print("Connected screens changed:", latest)
+                    connected = latest
+                    if configure_displays(connected):
+                        view.focus()
+                    view.set_screen_count(wanted_screen_count(connected))
+                check_displays(connected)
+            status.report()
 
         # Newly paired: show "Paired to …", fetch settings, then present.
         account = pairing.consume_paired()
@@ -572,7 +718,7 @@ def main():
                 view.remove_overlay()
             else:
                 url = pairing_page.write_paired_page(account)
-                for driver in drivers:
+                for driver in view.drivers:
                     show_local(driver, url)
                 view.mode = "message"
                 view.page_version = ("paired", account)

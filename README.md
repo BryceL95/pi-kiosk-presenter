@@ -52,12 +52,13 @@ Navigate to [rrdev.brycelongacre.com](https://rrdev.brycelongacre.com/) and log 
 | Setting Name      | Description                                                                  |
 |-------------------|------------------------------------------------------------------------------|
 | Event Name        | Name of the event. Just used as a reference. Not used for anything on the Pi |
-| Resolution        | The resolution of screen 2                                                   |
+| Resolution        | The resolution of screen 1                                                   |
 | Presenter URL     | The URL to load on screen 1 of the Pi                                        |
 | Screen Rotation   | The rotation of screen 1                                                     |
-| Resolution 2      | The resolution of screen 2                                                   |
+| Resolution 2      | The resolution of screen 2. `Not Connected` (the default) turns screen 2 off: no second browser and no missing-display warning |
 | Presenter URL 2   | The URL to load on screen 2 of the Pi                                        |
 | Screen Rotation 2 | The rotation of screen 2                                                     |
+| Display Mode      | `Extend` (the default): each screen shows its own URL. `Duplicate`: screen 2 mirrors screen 1 |
 
 ![Kiosk Settings](/assets/images/KioskSettings.png)
 
@@ -66,15 +67,22 @@ Note: the Pi checks for new settings every 60 seconds, so a change takes up to a
 ## Logs
 The presenter writes log records to `logs/INFO.txt` and `logs/WARN.txt`, and sends them to the server once it is paired. Records that couldn't be sent wait in `logs/queue.txt`, which keeps up to 50,000 lines.
 
-| Record                  | When                                                      |
-|-------------------------|-----------------------------------------------------------|
-| `INFO;BOOT`             | At start-up, with firmware, hardware and IP                |
-| `INFO;URL_LOADED`       | A presenter URL loaded on a screen                         |
-| `WARN;URL_FAILED`       | A presenter URL failed to load                             |
-| `WARN;DISPLAY_MISSING`  | Extend mode with fewer than two screens, or xrandr failed  |
-| `INFO;SETTINGS_CHANGED` | New settings arrived                                       |
-| `INFO;PAIRED`           | The device was paired to an account                        |
-| `WARN;TOKEN_REVOKED`    | The token was rejected (disconnected in the dashboard)     |
+The device checks its status (connected screens, display configuration, page loads) every 10 seconds, but only writes a status record when something changes. A problem is logged once when it starts, not again while it lasts. When every problem has cleared, the device logs `INFO;STATUS_OK`.
+
+| Record                       | When                                                      |
+|------------------------------|-----------------------------------------------------------|
+| `INFO;BOOT`                  | At start-up, with firmware, hardware and IP                |
+| `INFO;STATUS_OK`             | Operational with no errors: at the first check after start-up, and whenever all problems have cleared (lists the cleared ones) |
+| `INFO;STATUS_CLEARED`        | One problem cleared while others remain                    |
+| `INFO;URL_LOADED`            | A presenter URL loaded on a screen                         |
+| `WARN;URL_FAILED`            | A presenter URL failed to load                             |
+| `WARN;DISPLAY_MISSING`       | Fewer screens connected than the settings expect (two, unless Resolution 2 is `Not Connected`) |
+| `WARN;DISPLAY_CONFIG_FAILED` | xrandr failed, or DisplayMode is invalid                   |
+| `WARN;BROWSER_FAILED`        | The browser for screen 2 could not be opened               |
+| `INFO;SETTINGS_CHANGED`      | New settings arrived                                       |
+| `INFO;PAIRED`                | The device was paired to an account                        |
+| `WARN;TOKEN_REVOKED`         | The token was rejected (disconnected in the dashboard)     |
+
 ## Shared kiosk client (rrkiosk/)
 The REST API code shared by all kiosk types (pairing, heartbeat, settings, logs, passings and the `rrkiosk` command) lives in [rrkiosk-client](https://github.com/BryceL95/rrkiosk-client). This repo includes it as a git submodule at `rrkiosk/`, pinned to a release tag.
 
