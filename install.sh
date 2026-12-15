@@ -158,7 +158,8 @@ SERVICE_FILE="/etc/systemd/system/kiosk.service"
 sudo tee "$SERVICE_FILE" > /dev/null <<EOF
 [Unit]
 Description=Kiosk
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 User=$TARGET_USER

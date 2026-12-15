@@ -33,6 +33,21 @@ Run the following command to install all necessary packages, enable i2C, configu
 bash pi-kiosk-presenter/install.sh
 ```
 
+## Updates and branches
+Each time the kiosk service starts (at boot or after `sudo systemctl restart kiosk`), `launcher.py` updates the Pi to the latest commit of the branch it is on, then installs the requirements and starts the presenter:
+
+- **stable** is the production branch. A Pi on stable only ever pulls stable.
+- **main** is for testing. A Pi on main only ever pulls main.
+
+If the network isn't up yet, the launcher retries for about a minute and then starts with the version already on disk. The Pi follows its branch exactly: local commits or edits to tracked files are replaced by the remote version. `customerID.txt` is kept.
+
+To switch a Pi between branches, SSH in and run:
+```
+git -C ~/pi-kiosk-presenter fetch origin
+git -C ~/pi-kiosk-presenter checkout main      # or: checkout stable
+sudo systemctl restart kiosk
+```
+
 ## Pairing the device to your account
 After the reboot, a device that is not yet paired shows an 8-character pairing code (for example `7K4Q-9MXT`) full screen on every connected display, with a countdown.
 

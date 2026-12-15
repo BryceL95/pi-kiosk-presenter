@@ -24,6 +24,10 @@ LAUNCHER = os.path.abspath(__file__)
 SHARED_CLIENT = os.path.join(BASE_DIR, "rrkiosk", "__init__.py")
 REEXEC_FLAG = "RRKIOSK_LAUNCHER_REEXEC"
 
+FETCH_ATTEMPTS = 6           # wait up to ~1 minute for the network at boot
+FETCH_RETRY_SECONDS = 10
+PRESERVE_FILES = ["customerID.txt"]   # tracked, but written by install.sh
+
 
 def git(*args):
     result = subprocess.run(
@@ -54,27 +58,93 @@ def update_submodules():
     return result.returncode == 0 and os.path.exists(SHARED_CLIENT)
 
 
+def current_branch():
+    """The checked-out branch (main, stable, ...), or None if detached."""
+    result = git("rev-parse", "--abbrev-ref", "HEAD")
+    branch = result.stdout.strip()
+    if result.returncode != 0 or branch in ("", "HEAD"):
+        return None
+    return branch
+
+
+def fetch_branch(branch):
+    """
+    Fetch origin/<branch>, retrying while the network comes up at boot.
+    The explicit refspec also works in a single-branch clone.
+    """
+    refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        if git("fetch", "origin", refspec).returncode == 0:
+            return True
+        if attempt < FETCH_ATTEMPTS:
+            print(f"Fetch failed (attempt {attempt}/{FETCH_ATTEMPTS}); "
+                  f"retrying in {FETCH_RETRY_SECONDS}s")
+            time.sleep(FETCH_RETRY_SECONDS)
+    return False
+
+
+def move_to(target):
+    """
+    Make the working tree match commit `target`, keeping the files this
+    device writes itself (customerID.txt). Fast-forwards when it can;
+    otherwise (local commits, a merge from the wrong branch, or edited
+    tracked files) resets to the target. The old commit stays in the reflog.
+    """
+    kept = {}
+    for name in PRESERVE_FILES:
+        path = os.path.join(BASE_DIR, name)
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                kept[path] = f.read()
+
+    ok = git("merge", "--ff-only", target).returncode == 0
+    if not ok:
+        print("Cannot fast-forward; resetting to the remote branch")
+        ok = git("reset", "--hard", target).returncode == 0
+
+    for path, data in kept.items():
+        with open(path, "wb") as f:
+            f.write(data)
+    return ok
+
+
 def update_repo():
     """
-    Pull the stable branch and the pinned rrkiosk-client submodule.
-    If the submodule can't be fetched, go back to the previous commit so the
-    kiosk keeps running the last version that worked.
+    Update to the latest commit of the branch this device is on: a device
+    on main follows origin/main, a device on stable follows origin/stable.
+    Switch a device with `git checkout <branch>` over SSH.
+
+    Also fetches the pinned rrkiosk-client submodule. If it can't be
+    fetched, go back to the previous commit so the kiosk keeps running the
+    last version that worked.
     """
-    print("Checking for updates on stable branch...")
+    branch = current_branch()
+    if not branch:
+        print("Not on a branch (detached HEAD); skipping update")
+        update_submodules()
+        return
+
+    print(f"Checking for updates on {branch} branch...")
 
     old_head = git("rev-parse", "HEAD").stdout.strip()
     launcher_before = file_hash(LAUNCHER)
 
-    pull = git("pull", "origin", "stable")
-    if pull.returncode != 0:
-        print("Git pull failed")
+    if not fetch_branch(branch):
+        print(f"Could not reach origin/{branch}; starting with what is on disk")
+    else:
+        target = git("rev-parse", f"origin/{branch}").stdout.strip()
+        if target == old_head:
+            print(f"Already up to date ({old_head[:8]})")
+        elif move_to(target):
+            print(f"Updated {old_head[:8]} -> {target[:8]}")
+        else:
+            print("Update failed; starting with what is on disk")
 
     if not update_submodules():
         new_head = git("rev-parse", "HEAD").stdout.strip()
         if old_head and new_head != old_head:
             print(f"Shared client (rrkiosk/) unavailable; rolling back to {old_head[:8]}")
-            # --keep preserves local edits such as customerID.txt
-            if git("reset", "--keep", old_head).returncode == 0:
+            if move_to(old_head):
                 update_submodules()
             else:
                 print("Rollback failed; starting with what is on disk")
