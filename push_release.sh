@@ -50,6 +50,41 @@ echo "Current Version: $CURRENT_VERSION"
 echo ""
 
 # ---------------------------------------
+# Shared client (rrkiosk/) must be pinned to a published release tag
+# ---------------------------------------
+
+if [ -f ".gitmodules" ] && grep -q "path = rrkiosk" .gitmodules; then
+
+    if [ ! -f "rrkiosk/__init__.py" ]; then
+        echo "ERROR: rrkiosk/ is empty. Run: git submodule update --init"
+        exit 1
+    fi
+
+    if [ -n "$(git -C rrkiosk status --porcelain)" ]; then
+        echo "ERROR: rrkiosk/ has local changes."
+        echo "Make shared-client changes in the rrkiosk-client repo, release a"
+        echo "tag there, then pin it here with: bash rrkiosk/scripts/bump.sh <tag>"
+        exit 1
+    fi
+
+    RRKIOSK_TAG=$(git -C rrkiosk describe --tags --exact-match 2>/dev/null || true)
+    if [ -z "$RRKIOSK_TAG" ]; then
+        echo "ERROR: rrkiosk/ is not on a release tag."
+        echo "Pin a release with: bash rrkiosk/scripts/bump.sh <tag>"
+        exit 1
+    fi
+
+    if [ -z "$(git -C rrkiosk ls-remote --tags origin "refs/tags/$RRKIOSK_TAG")" ]; then
+        echo "ERROR: rrkiosk tag $RRKIOSK_TAG is not on GitHub, so Pis could not fetch it."
+        echo "Push it from the rrkiosk-client repo first."
+        exit 1
+    fi
+
+    echo "Shared client: rrkiosk-client $RRKIOSK_TAG"
+    echo ""
+fi
+
+# ---------------------------------------
 # Git status
 # ---------------------------------------
 
@@ -167,6 +202,8 @@ git pull origin stable
 
 git merge main
 
+git submodule update --init --recursive
+
 # ---------------------------------------
 # Create tag
 # ---------------------------------------
@@ -205,6 +242,8 @@ git push origin "v$VERSION"
 # ---------------------------------------
 
 git checkout main
+
+git submodule update --init --recursive
 
 # ---------------------------------------
 # Done

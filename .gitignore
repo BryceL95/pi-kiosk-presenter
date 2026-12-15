@@ -5,6 +5,8 @@ venv/
 .env
 /deviceID.txt
 /token
+/device.json
+/device.json.tmp
 /token.tmp
 /settings_cache.json
 /settings_cache.json.tmp

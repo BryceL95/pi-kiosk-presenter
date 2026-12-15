@@ -1,0 +1,3 @@
+[submodule "rrkiosk"]
+	path = rrkiosk
+	url = https://github.com/BryceL95/rrkiosk-client.git

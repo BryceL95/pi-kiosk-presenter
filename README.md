@@ -23,9 +23,9 @@ This [Raspberry Pi 4 Case](https://www.amazon.com/dp/B07Y7W3GFH?ref_=ppx_hzsearc
 ## Software Setup
 It is recommended to start with the Raspberry Pi OS (32-bit, important!) which you can install on your SD card using the [Pi Imager](https://www.raspberrypi.com/software/) software. This makes it easy to configure your login, WiFi credentials, and setup SSH. Once installed, you can SSH into your Pi to continue the setup.
 
-Clone the repository. Make sure to clone the stable branch and not the main one.
+Clone the repository with its submodule. Make sure to clone the stable branch and not the main one.
 ```
-git clone -b stable https://github.com/BryceL95/pi-kiosk-presenter.git
+git clone --recurse-submodules -b stable https://github.com/BryceL95/pi-kiosk-presenter.git
 ```
 
 Run the following command to install all necessary packages, enable i2C, configure real-time clock, create the virtual environment, and configure auto boot service. The install asks for a legacy Customer ID: press Enter to skip it. It is only needed while the server still accepts the old, pre-pairing URLs.
@@ -40,7 +40,7 @@ After the reboot, a device that is not yet paired shows an 8-character pairing c
 2. Type the code, check that the device ID, type and firmware match, and click **Pair**.
 3. Within a few seconds the screen shows "Paired to" and your account name, then loads the presentation.
 
-A new code is shown automatically when the old one expires (10 minutes). The code is also printed to the service log: `journalctl -u kiosk -f`.
+A new code is shown automatically when the old one expires (10 minutes). The code is also printed to the service log (`journalctl -u kiosk -f`). Over SSH, `rrkiosk pair` shows a code in the terminal, and `rrkiosk status` shows whether the device is paired.
 
 The device stores its access token in `/etc/rrkiosk/token` (readable by the kiosk user only). If that folder can't be created, it uses `token` in the project folder. To move a device to another account, click **Disconnect** in the dashboard: at its next heartbeat the device goes back to showing a pairing code.
 
@@ -75,3 +75,10 @@ The presenter writes log records to `logs/INFO.txt` and `logs/WARN.txt`, and sen
 | `INFO;SETTINGS_CHANGED` | New settings arrived                                       |
 | `INFO;PAIRED`           | The device was paired to an account                        |
 | `WARN;TOKEN_REVOKED`    | The token was rejected (disconnected in the dashboard)     |
+## Shared kiosk client (rrkiosk/)
+The REST API code shared by all kiosk types (pairing, heartbeat, settings, logs, passings and the `rrkiosk` command) lives in [rrkiosk-client](https://github.com/BryceL95/rrkiosk-client). This repo includes it as a git submodule at `rrkiosk/`, pinned to a release tag.
+
+- On boot, `launcher.py` fetches the pinned version with `git submodule update --init`. If it can't be fetched, the launcher rolls back to the previous commit and keeps running.
+- To move to a new shared release: `bash rrkiosk/scripts/bump.sh v1.1.0`, then release as usual with `push_release.sh`.
+- `push_release.sh` refuses to release unless `rrkiosk/` is on a published release tag with no local changes.
+- Don't edit files under `rrkiosk/` here. Change them in rrkiosk-client and release a new tag.

@@ -35,11 +35,19 @@ else
 fi
 
 echo "=============================="
-echo "Creating token folder..."
+echo "Fetching shared kiosk client (rrkiosk/)..."
 echo "=============================="
 
-sudo install -d -m 700 -o "$TARGET_USER" /etc/rrkiosk
-echo "Token folder: /etc/rrkiosk"
+git -C "$PROJECT_DIR" submodule update --init --recursive
+
+if [ ! -f "$PROJECT_DIR/rrkiosk/install/setup.sh" ]; then
+    echo "Could not fetch the rrkiosk submodule. Check the network and run:"
+    echo "  git -C $PROJECT_DIR submodule update --init --recursive"
+    exit 1
+fi
+
+# Creates /etc/rrkiosk and installs the `rrkiosk` command (pair/status/unpair)
+source "$PROJECT_DIR/rrkiosk/install/setup.sh"
 
 echo "=============================="
 echo "Updating packages..."

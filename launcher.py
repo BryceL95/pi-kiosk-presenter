@@ -3,7 +3,7 @@ import subprocess
 import time
 import sys
 import shutil
-import getpass
+import hashlib
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -20,21 +20,74 @@ def get_version():
     with open(VERSION_FILE, "r") as f:
         return f.read().strip()
 
-def update_repo():
-    print("Checking for updates on stable branch...")
+LAUNCHER = os.path.abspath(__file__)
+SHARED_CLIENT = os.path.join(BASE_DIR, "rrkiosk", "__init__.py")
+REEXEC_FLAG = "RRKIOSK_LAUNCHER_REEXEC"
 
+
+def git(*args):
     result = subprocess.run(
-        ["git", "pull", "origin", "stable"],
+        ["git", *args],
         cwd=BASE_DIR,
         capture_output=True,
         text=True
     )
+    if result.stdout.strip():
+        print(result.stdout.strip())
+    if result.returncode != 0 and result.stderr.strip():
+        print(result.stderr.strip())
+    return result
 
-    print(result.stdout)
 
-    if result.returncode != 0:
-        print("Git pull failed:")
-        print(result.stderr)
+def file_hash(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def update_submodules():
+    """Fetch the pinned rrkiosk-client. True when rrkiosk/ is usable."""
+    git("submodule", "sync", "--recursive")
+    result = git("submodule", "update", "--init", "--recursive")
+    return result.returncode == 0 and os.path.exists(SHARED_CLIENT)
+
+
+def update_repo():
+    """
+    Pull the stable branch and the pinned rrkiosk-client submodule.
+    If the submodule can't be fetched, go back to the previous commit so the
+    kiosk keeps running the last version that worked.
+    """
+    print("Checking for updates on stable branch...")
+
+    old_head = git("rev-parse", "HEAD").stdout.strip()
+    launcher_before = file_hash(LAUNCHER)
+
+    pull = git("pull", "origin", "stable")
+    if pull.returncode != 0:
+        print("Git pull failed")
+
+    if not update_submodules():
+        new_head = git("rev-parse", "HEAD").stdout.strip()
+        if old_head and new_head != old_head:
+            print(f"Shared client (rrkiosk/) unavailable; rolling back to {old_head[:8]}")
+            # --keep preserves local edits such as customerID.txt
+            if git("reset", "--keep", old_head).returncode == 0:
+                update_submodules()
+            else:
+                print("Rollback failed; starting with what is on disk")
+        else:
+            print("Shared client (rrkiosk/) unavailable; starting with what is on disk")
+
+    # The launcher itself changed: run the new one (once) so its update
+    # steps apply on this boot.
+    if file_hash(LAUNCHER) != launcher_before and not os.environ.get(REEXEC_FLAG):
+        print("Launcher updated; restarting it")
+        os.environ[REEXEC_FLAG] = "1"
+        sys.stdout.flush()
+        os.execv(sys.executable, [sys.executable, LAUNCHER])
 
 
 def install_requirements():
@@ -90,28 +143,15 @@ def ensure_chromium_installed():
 
     print("Chromium installation complete")
 
-TOKEN_DIR = "/etc/rrkiosk"
-
-
 def ensure_token_dir():
-    """
-    Create /etc/rrkiosk (mode 700, owned by this user) for the API token.
-    Devices updated with git pull never re-run install.sh, so do it here.
-    If it fails, presenter.py falls back to a token file in the project folder.
-    """
-    if os.path.isdir(TOKEN_DIR) and os.access(TOKEN_DIR, os.W_OK):
+    """Create /etc/rrkiosk for the API token (see rrkiosk.tokendir)."""
+    try:
+        sys.path.insert(0, BASE_DIR)
+        from rrkiosk import tokendir
+    except ImportError as e:
+        print(f"Shared client (rrkiosk/) not importable: {e}")
         return
-
-    user = getpass.getuser()
-    result = subprocess.run(
-        ["sudo", "-n", "install", "-d", "-m", "700", "-o", user, TOKEN_DIR],
-        capture_output=True,
-        text=True
-    )
-    if result.returncode == 0:
-        print(f"Created {TOKEN_DIR}")
-    else:
-        print(f"Could not create {TOKEN_DIR}; using project folder for token")
+    tokendir.ensure_token_dir()
 
 
 def main():

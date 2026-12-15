@@ -16,9 +16,10 @@ os.environ["DISPLAY"] = ":0"
 
 from gpiozero import Button
 
-import rrkiosk_api as api
-import rrkiosk_log
-from rrkiosk_log import log_event
+import rrkiosk
+from rrkiosk import api, tokendir
+from rrkiosk import log as rrlog
+from rrkiosk.log import log_event
 import pairing_page
 
 subprocess.run(["xset", "s", "off"])
@@ -34,8 +35,6 @@ HEARTBEAT_INTERVAL = 60      # seconds, token mode
 LEGACY_INTERVAL = 10         # seconds, old /kioskstatus/ polling
 PAIRED_SCREEN_SECONDS = 5
 
-TOKEN_DIR = "/etc/rrkiosk"
-LOCAL_TOKEN_FILE = os.path.join(BASE_DIR, "token")
 
 
 # ---------------------------------------------------------------------------
@@ -98,22 +97,6 @@ def get_local_ip():
         return ""
     finally:
         s.close()
-
-def choose_token_file():
-    """
-    /etc/rrkiosk/token when that folder is usable (created by install.sh or
-    launcher.py), otherwise a token file in the project folder. A token that
-    already exists in either place wins.
-    """
-    etc_token = os.path.join(TOKEN_DIR, "token")
-    if os.path.exists(etc_token):
-        return etc_token
-    if os.path.exists(LOCAL_TOKEN_FILE):
-        return LOCAL_TOKEN_FILE
-    if os.path.isdir(TOKEN_DIR) and os.access(TOKEN_DIR, os.W_OK):
-        return etc_token
-    return LOCAL_TOKEN_FILE
-
 
 # ---------------------------------------------------------------------------
 # Settings
@@ -464,7 +447,7 @@ DEVICE_HW = get_device_model()
 DEVICE_ID = get_or_create_device_id()
 USER_ID = get_customer_id()
 LOCAL_IP = get_local_ip()
-TOKEN_FILE = choose_token_file()
+TOKEN_FILE = tokendir.choose_token_file(BASE_DIR)
 
 print("DEVICE_FW:", DEVICE_FW)
 print("TYPE:", TYPE)
@@ -473,14 +456,17 @@ print("DEVICE_ID:", DEVICE_ID)
 print("USER_ID:", USER_ID)
 print("LOCAL_IP:", LOCAL_IP)
 print("TOKEN_FILE:", TOKEN_FILE)
+print("rrkiosk-client:", rrkiosk.__version__)
 
 api.configure(DEVICE_ID, TYPE, DEVICE_FW, DEVICE_HW, token_file=TOKEN_FILE,
               settings_cache=os.path.join(BASE_DIR, "settings_cache.json"))
+rrlog.configure(log_dir=os.path.join(BASE_DIR, "logs"))
 print("Token:", api.token_prefix())
 
 log_event("INFO", "BOOT", f"fw={DEVICE_FW} hw={DEVICE_HW} ip={LOCAL_IP} "
-                          f"paired={api.has_token()}")
-rrkiosk_log.LogSender().start()
+                          f"paired={api.has_token()} "
+                          f"rrkiosk-client={rrkiosk.__version__}")
+rrlog.LogSender().start()
 
 # Run on cached settings straight away; the first heartbeat replaces them.
 cached, _ = api.load_cached_settings()
@@ -558,9 +544,20 @@ def main():
 
     next_refresh = 0.0
     paired_until = 0.0
+    was_paired = api.has_token()
 
     while True:
         now = time.monotonic()
+
+        # Token appeared without our pairing thread (e.g. `rrkiosk pair`).
+        paired_now = api.has_token()
+        if paired_now and not was_paired and not pairing.snapshot()["paired_account"]:
+            log_event("INFO", "PAIRED", "account=(rrkiosk pair)")
+            pairing.stop.set()
+            if view.mode == "present":
+                view.remove_overlay()
+            next_refresh = now
+        was_paired = paired_now
 
         if now >= next_refresh:
             next_refresh = now + refresh_settings()
