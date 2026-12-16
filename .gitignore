@@ -13,3 +13,6 @@ venv/
 /pairing.html
 /pairing.html.tmp
 /logs/
+Prompt.txt
+/update.json
+/update.json.tmp

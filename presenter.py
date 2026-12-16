@@ -17,9 +17,8 @@ os.environ["DISPLAY"] = ":0"
 from gpiozero import Button
 
 import rrkiosk
-from rrkiosk import api, tokendir
+from rrkiosk import api, tokendir, status
 from rrkiosk import log as rrlog
-from rrkiosk.log import log_event
 import pairing_page
 
 subprocess.run(["xset", "s", "off"])
@@ -43,60 +42,11 @@ SCREEN2_OFF_VALUES = ("not connected", "none", "off", "disabled")
 
 
 # ---------------------------------------------------------------------------
-# Device status (logged on change only)
+# Device status
 # ---------------------------------------------------------------------------
-
-class DeviceStatus:
-    """
-    The device's current problems, logged only when they change.
-
-    Checks can run as often as they like: set() and clear() only record the
-    state. report() writes a log record (which is then sent to the server)
-    only for a change: a new problem, a problem whose details changed, a
-    problem that cleared, or the device going back to no problems at all
-    (INFO;STATUS_OK). A problem that persists is never logged twice.
-    """
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.current = {}       # key -> (log_code, details)
-        self.reported = None    # what the last report() logged; None = never
-
-    def set(self, key, log_code, details=""):
-        with self.lock:
-            self.current[key] = (log_code, details)
-
-    def clear(self, key):
-        with self.lock:
-            self.current.pop(key, None)
-
-    def report(self):
-        with self.lock:
-            current = dict(self.current)
-        if current == self.reported:
-            return
-        reported = self.reported or {}
-
-        for key, (code, details) in current.items():
-            if reported.get(key) != (code, details):
-                log_event("WARN", code, details)
-
-        cleared = [code for key, (code, _) in reported.items()
-                   if key not in current]
-        if current:
-            for code in cleared:
-                log_event("INFO", "STATUS_CLEARED", code)
-        else:
-            details = "operational, no errors"
-            if cleared:
-                details += f" (cleared: {','.join(cleared)})"
-            log_event("INFO", "STATUS_OK", details)
-
-        self.reported = current
-
-
-status = DeviceStatus()
-
+# Lasting problems (DISPLAY_MISSING, DISPLAY_CONFIG_FAILED, BROWSER_FAILED) go
+# through rrkiosk.status: logged once when they start, and once as
+# STATUS_CLEARED / STATUS_OK when they end.
 
 
 # ---------------------------------------------------------------------------
@@ -210,8 +160,10 @@ def configure_displays(connected):
 
     if display_mode not in ("Extend", "Duplicate"):
         print(f"Invalid DisplayMode '{display_mode}'. Use 'Extend' or 'Duplicate'.")
-        status.set("DISPLAY_CONFIG", "DISPLAY_CONFIG_FAILED",
-                   f"invalid DisplayMode={display_mode}")
+        status.set("DISPLAY_CONFIG_FAILED",
+                   msg=f"Invalid DisplayMode '{display_mode}'",
+                   error="invalid_display_mode", key="DisplayMode",
+                   value=display_mode)
         return False
 
     # Screen 1 arguments
@@ -251,11 +203,12 @@ def configure_displays(connected):
         print(f"Displays configured: {display_mode} mode, "
               f"{PRIMARY_DISPLAY} {resolution1}/{rotation1}, "
               f"{SECONDARY_DISPLAY} {screen2}")
-        status.clear("DISPLAY_CONFIG")
+        status.clear("DISPLAY_CONFIG_FAILED")
     except (subprocess.CalledProcessError, OSError) as e:
         print(f"Failed to configure displays: {e}")
-        status.set("DISPLAY_CONFIG", "DISPLAY_CONFIG_FAILED",
-                   f"xrandr failed: {e}")
+        status.set("DISPLAY_CONFIG_FAILED", msg="xrandr failed",
+                   error=type(e).__name__, reason=str(e)[:200],
+                   mode=display_mode)
         return False
 
     # Compare against the last mode this function applied
@@ -291,23 +244,35 @@ def check_displays(connected):
     """Record whether every screen the settings expect is plugged in."""
     needed = 2 if screen2_enabled() else 1
     if len(connected) < needed:
-        status.set("DISPLAY_MISSING", "DISPLAY_MISSING",
-                   f"expected={needed} connected={','.join(connected) or 'none'}")
+        status.set("DISPLAY_MISSING",
+                   msg=f"Expected {needed} screens, {len(connected)} connected",
+                   expected=needed, connected=list(connected))
     else:
         status.clear("DISPLAY_MISSING")
 
 
 def set_settings(new_settings, source):
-    """Replace SettingsParsed; log when it changed."""
+    """
+    Replace SettingsParsed. Returns True when they changed.
+
+    Heartbeat changes are logged by rrkiosk-client (SETTINGS_CHANGED); only
+    the legacy /kioskstatus/ path, which the client doesn't see, logs here,
+    in the same shape: changed keys, values only for non-secret keys.
+    """
     global SettingsParsed
     if not isinstance(new_settings, dict):
         print(f"Ignoring settings from {source}: not an object")
         return False
-    changed = new_settings != SettingsParsed
+    old = SettingsParsed or {}
+    changed = sorted(k for k in {**old, **new_settings}
+                     if old.get(k) != new_settings.get(k)
+                     or (k in old) != (k in new_settings))
     SettingsParsed = new_settings
-    if changed:
-        log_event("INFO", "SETTINGS_CHANGED", f"source={source}")
-    return changed
+    if changed and source != "heartbeat":
+        rrlog.event("SETTINGS_CHANGED", source=source, changed=changed,
+                    values={k: new_settings.get(k) for k in changed
+                            if not rrlog.is_secret_setting(k)})
+    return bool(changed)
 
 
 def legacy_push_status():
@@ -437,13 +402,14 @@ def load_url(driver, url, screen):
     try:
         driver.get(url)
         hide_cursor(driver)
-        log_event("INFO", "URL_LOADED", f"screen={screen} url={url}")
-        status.clear(f"URL:{screen}")
+        rrlog.event("PAGE_LOADED", screen=screen, url=url)
         return True
     except WebDriverException as e:
+        # One record per load attempt: a page is only reloaded when its URL
+        # changes or the reload button is pressed, so this can't repeat.
         print(f"Screen {screen}: could not load {url}: {type(e).__name__}")
-        status.set(f"URL:{screen}", "URL_FAILED",
-                   f"screen={screen} url={url} error={type(e).__name__}")
+        rrlog.event("PAGE_FAILED", msg=f"Screen {screen} could not load its page",
+                    screen=screen, url=url, error=type(e).__name__)
         return False
 
 
@@ -476,10 +442,11 @@ class Screens:
             except WebDriverException as e:
                 print(f"Could not open browser for screen {screen}: "
                       f"{type(e).__name__}")
-                status.set(f"BROWSER:{screen}", "BROWSER_FAILED",
-                           f"screen={screen} error={type(e).__name__}")
+                status.set("BROWSER_FAILED",
+                           msg=f"Browser for screen {screen} could not open",
+                           screen=screen, error=type(e).__name__)
                 break
-            status.clear(f"BROWSER:{screen}")
+            status.clear("BROWSER_FAILED")
             self.drivers.append(driver)
             self.urls.append(None)
             changed = True
@@ -488,12 +455,13 @@ class Screens:
             print(f"Close browser for screen {screen}")
             driver = self.drivers.pop()
             self.urls.pop()
-            status.clear(f"URL:{screen}")
             try:
                 driver.quit()
             except WebDriverException:
                 pass
             changed = True
+        if len(self.drivers) >= count:
+            status.clear("BROWSER_FAILED")    # no longer wanted, or open now
         if changed:
             self.page_version = None    # redraw pairing/message pages on all
             self.focus()
@@ -594,12 +562,13 @@ print("rrkiosk-client:", rrkiosk.__version__)
 
 api.configure(DEVICE_ID, TYPE, DEVICE_FW, DEVICE_HW, token_file=TOKEN_FILE,
               settings_cache=os.path.join(BASE_DIR, "settings_cache.json"))
-rrlog.configure(log_dir=os.path.join(BASE_DIR, "logs"))
+# Writes BOOT (seq 1) with the client's standard keys, plus the Presenter's
+# own under data.device. Also logs UPDATE_APPLIED / UPDATE_FAILED left by
+# the launcher, and SHUTDOWN on exit.
+rrlog.configure(log_dir=os.path.join(BASE_DIR, "logs"),
+                boot_device={"screens": get_connected_outputs() or [],
+                             "legacy_id": USER_ID not in ("", "0")})
 print("Token:", api.token_prefix())
-
-log_event("INFO", "BOOT", f"fw={DEVICE_FW} hw={DEVICE_HW} ip={LOCAL_IP} "
-                          f"paired={api.has_token()} "
-                          f"rrkiosk-client={rrkiosk.__version__}")
 rrlog.LogSender().start()
 
 # Run on cached settings straight away; the first heartbeat replaces them.
@@ -633,14 +602,14 @@ def refresh_settings():
             print("Heartbeat:", "settings changed" if changed else "unchanged")
             return HEARTBEAT_INTERVAL
         except api.DeviceMismatch:
+            # rrkiosk-client logs TOKEN_REVOKED (reason device_mismatch).
             print("Token belongs to another device; starting pairing")
-            log_event("WARN", "TOKEN_REVOKED", "device_mismatch")
             api.clear_token()
             pairing.set_message("Token belongs to another device")
             pairing.ensure_running()
         except api.AuthError as e:
+            # rrkiosk-client logs TOKEN_REVOKED (reason unauthorized).
             print(f"Token rejected ({e.code}); starting pairing")
-            log_event("WARN", "TOKEN_REVOKED", e.code)
             api.clear_token()
             pairing.ensure_running()
         except api.ApiError as e:
@@ -681,9 +650,9 @@ def main():
         now = time.monotonic()
 
         # Token appeared without our pairing thread (e.g. `rrkiosk pair`).
+        # rrkiosk-client logs PAIRED (method cli).
         paired_now = api.has_token()
         if paired_now and not was_paired and not pairing.snapshot()["paired_account"]:
-            log_event("INFO", "PAIRED", "account=(rrkiosk pair)")
             pairing.stop.set()
             if view.mode == "present":
                 view.remove_overlay()
@@ -696,7 +665,7 @@ def main():
                 view.focus()
             view.set_screen_count(wanted_screen_count(connected))
 
-        # Frequent status check; the log is only written when it changes.
+        # Frequent status check; rrkiosk.status logs only changes.
         if now >= next_status_check:
             next_status_check = now + STATUS_CHECK_INTERVAL
             latest = get_connected_outputs()
@@ -708,12 +677,14 @@ def main():
                         view.focus()
                     view.set_screen_count(wanted_screen_count(connected))
                 check_displays(connected)
-            status.report()
+            # Same problems as now: logs nothing, except STATUS_OK the first
+            # time the device is found with none.
+            status.report(status.problems())
 
         # Newly paired: show "Paired to …", fetch settings, then present.
         account = pairing.consume_paired()
         if account and api.has_token():
-            log_event("INFO", "PAIRED", f"account={account}")
+            # rrkiosk-client logged PAIRED (method screen) when it saved the token.
             if view.mode == "present":
                 view.remove_overlay()
             else:

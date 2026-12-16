@@ -80,28 +80,41 @@ Navigate to [rrdev.brycelongacre.com](https://rrdev.brycelongacre.com/) and log 
 Note: the Pi checks for new settings every 60 seconds, so a change takes up to a minute to appear. It keeps a local copy of its settings (`settings_cache.json`) and runs on that copy when the server can't be reached.
 
 ## Logs
-The presenter writes log records to `logs/INFO.txt` and `logs/WARN.txt`, and sends them to the server once it is paired. Records that couldn't be sent wait in `logs/queue.txt`, which keeps up to 50,000 lines.
+The presenter logs through rrkiosk-client in log format v2: one JSON record per line, with the level (`INFO`, `WARN`, `ERROR`), a category, a code and a `data` object. Records are written to `logs/INFO.txt`, `logs/WARN.txt` and `logs/ERROR.txt`, and sent to the server once the device is paired. Records that couldn't be sent wait in `logs/queue.txt`, which keeps up to 50,000 lines. The format and the code list are in [rrkiosk-client](https://github.com/BryceL95/rrkiosk-client) (`codes.json`, `docs/logging-v2-design.md`).
 
-The device checks its status (connected screens, display configuration, page loads) every 10 seconds, but only writes a status record when something changes. A problem is logged once when it starts, not again while it lasts. When every problem has cleared, the device logs `INFO;STATUS_OK`.
+The device checks its screens and display configuration every 10 seconds, but writes a status record only when something changes. A problem is logged once when it starts, not again while it lasts, and once more when it clears (`STATUS_CLEARED`, or `STATUS_OK` when no problems remain).
 
-| Record                       | When                                                      |
-|------------------------------|-----------------------------------------------------------|
-| `INFO;BOOT`                  | At start-up, with firmware, hardware and IP                |
-| `INFO;STATUS_OK`             | Operational with no errors: at the first check after start-up, and whenever all problems have cleared (lists the cleared ones) |
-| `INFO;STATUS_CLEARED`        | One problem cleared while others remain                    |
-| `INFO;URL_LOADED`            | A presenter URL loaded on a screen                         |
-| `WARN;URL_FAILED`            | A presenter URL failed to load                             |
-| `WARN;DISPLAY_MISSING`       | Fewer screens connected than the settings expect (two, unless Resolution 2 is `Not Connected`) |
-| `WARN;DISPLAY_CONFIG_FAILED` | xrandr failed, or DisplayMode is invalid                   |
-| `WARN;BROWSER_FAILED`        | The browser for screen 2 could not be opened               |
-| `INFO;SETTINGS_CHANGED`      | New settings arrived                                       |
-| `INFO;PAIRED`                | The device was paired to an account                        |
-| `WARN;TOKEN_REVOKED`         | The token was rejected (disconnected in the dashboard)     |
+Written by the presenter:
+
+| Code | Level | When | `data` |
+|---|---|---|---|
+| `PAGE_LOADED` | INFO | A presenter URL loaded on a screen | `screen`, `url` |
+| `PAGE_FAILED` | WARN | A presenter URL failed to load | `screen`, `url`, `error` |
+| `DISPLAY_MISSING` | WARN | Fewer screens connected than the settings expect (two, unless Resolution 2 is `Not Connected`) | `expected`, `connected` |
+| `DISPLAY_CONFIG_FAILED` | ERROR | xrandr failed, or DisplayMode is invalid | `error`, plus `reason` or `value` |
+| `BROWSER_FAILED` | ERROR | The browser for screen 2 could not be opened | `screen`, `error` |
+| `STATUS_OK` | INFO | No problems: at the first check after start-up, and whenever every problem has cleared | `cleared` |
+| `STATUS_CLEARED` | INFO | One problem cleared while others remain | `code`, `duration_s` |
+| `SETTINGS_CHANGED` | INFO | New settings from the old `/kioskstatus/` URL (unpaired devices only) | `source`, `changed`, `values` |
+
+Written by rrkiosk-client itself:
+
+| Code | When |
+|---|---|
+| `BOOT` | At start-up, always record 1. Hardware, OS, IP, MAC, paired state, `boot_reason`, and the presenter's connected screens under `data.device` |
+| `UPDATE_APPLIED` / `UPDATE_FAILED` | After a boot where the launcher pulled a new version, or the update failed or was rolled back |
+| `SHUTDOWN` | The service stopped |
+| `SETTINGS_CHANGED` | The heartbeat brought new settings: the changed keys, and values of keys that aren't secret |
+| `PAIRED` | The device was paired, on screen or with `rrkiosk pair` |
+| `TOKEN_REVOKED` | The token was rejected (disconnected in the dashboard, or belongs to another device) |
+| `SERVER_UNREACHABLE` / `SERVER_RESTORED` | Heartbeats failed for 5 minutes, and when they work again |
+
+API keys and other secret settings are never written to a log record.
 
 ## Shared kiosk client (rrkiosk/)
 The REST API code shared by all kiosk types (pairing, heartbeat, settings, logs, passings and the `rrkiosk` command) lives in [rrkiosk-client](https://github.com/BryceL95/rrkiosk-client). This repo includes it as a git submodule at `rrkiosk/`, pinned to a release tag.
 
 - On boot, `launcher.py` fetches the pinned version with `git submodule update --init`. If it can't be fetched, the launcher rolls back to the previous commit and keeps running.
-- To move to a new shared release: `bash rrkiosk/scripts/bump.sh v1.1.0`, then release as usual with `push_release.sh`.
-- `push_release.sh` refuses to release unless `rrkiosk/` is on a published release tag with no local changes.
+- To move to a new shared release: `bash rrkiosk/scripts/bump.sh v1.2.0`, then release the presenter.
+- Only release when `rrkiosk/` is on a published release tag with no local changes, so every Pi can fetch the pinned version.
 - Don't edit files under `rrkiosk/` here. Change them in rrkiosk-client and release a new tag.
