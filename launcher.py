@@ -265,6 +265,7 @@ def record_update(result):
     Leave a marker for the presenter: rrkiosk-client logs UPDATE_APPLIED or
     UPDATE_FAILED right after its next BOOT (and BOOT gets boot_reason
     "update"). Needs rrkiosk-client 1.2.0+; skipped on an older client.
+    From 1.3.0 the client adds the branch BASE_DIR is on to UPDATE_APPLIED.
     """
     if not result:
         return

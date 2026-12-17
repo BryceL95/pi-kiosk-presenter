@@ -17,7 +17,7 @@ os.environ["DISPLAY"] = ":0"
 from gpiozero import Button
 
 import rrkiosk
-from rrkiosk import api, tokendir, status
+from rrkiosk import api, tokendir, status, sysinfo
 from rrkiosk import log as rrlog
 import pairing_page
 
@@ -559,13 +559,17 @@ print("USER_ID:", USER_ID)
 print("LOCAL_IP:", LOCAL_IP)
 print("TOKEN_FILE:", TOKEN_FILE)
 print("rrkiosk-client:", rrkiosk.__version__)
+GIT_INFO = sysinfo.git_info(BASE_DIR)
+print("Git: branch={branch} commit={commit} dirty={dirty}".format(**GIT_INFO))
 
 api.configure(DEVICE_ID, TYPE, DEVICE_FW, DEVICE_HW, token_file=TOKEN_FILE,
               settings_cache=os.path.join(BASE_DIR, "settings_cache.json"))
-# Writes BOOT (seq 1) with the client's standard keys, plus the Presenter's
+# Writes BOOT (seq 1) with the client's standard keys (including the repo's
+# branch, commit and dirty, read from project_dir), plus the Presenter's
 # own under data.device. Also logs UPDATE_APPLIED / UPDATE_FAILED left by
 # the launcher, and SHUTDOWN on exit.
 rrlog.configure(log_dir=os.path.join(BASE_DIR, "logs"),
+                project_dir=BASE_DIR,
                 boot_device={"screens": get_connected_outputs() or [],
                              "legacy_id": USER_ID not in ("", "0")})
 print("Token:", api.token_prefix())
