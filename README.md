@@ -115,6 +115,6 @@ API keys and other secret settings are never written to a log record.
 The REST API code shared by all kiosk types (pairing, heartbeat, settings, logs, passings and the `rrkiosk` command) lives in [rrkiosk-client](https://github.com/BryceL95/rrkiosk-client). This repo includes it as a git submodule at `rrkiosk/`, pinned to a release tag.
 
 - On boot, `launcher.py` fetches the pinned version with `git submodule update --init`. If it can't be fetched, the launcher rolls back to the previous commit and keeps running.
-- To move to a new shared release: `bash rrkiosk/scripts/bump.sh v1.3.0`, then release the presenter.
+- To move to a new shared release: `bash rrkiosk/scripts/bump.sh v1.4.0`, then release the presenter.
 - Only release when `rrkiosk/` is on a published release tag with no local changes, so every Pi can fetch the pinned version.
 - Don't edit files under `rrkiosk/` here. Change them in rrkiosk-client and release a new tag.
