@@ -19,11 +19,13 @@ from gpiozero import Button
 import rrkiosk
 from rrkiosk import api, tokendir, status, sysinfo
 from rrkiosk import log as rrlog
+import cursor
 import pairing_page
 
 subprocess.run(["xset", "s", "off"])
 subprocess.run(["xset", "-dpms"])
 subprocess.run(["xset", "s", "noblank"])
+cursor.hide()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE_DIR)
